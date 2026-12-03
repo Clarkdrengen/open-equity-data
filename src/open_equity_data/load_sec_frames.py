@@ -25,6 +25,7 @@ from pathlib import Path
 
 import duckdb
 import httpx
+import pandas as pd
 
 from open_equity_data.sec import _headers
 
@@ -87,6 +88,9 @@ CONCEPTS: tuple[Concept, ...] = (
     Concept("ShortTermBorrowings", True),
     Concept("OperatingLeaseLiability", True),
 )
+
+
+COLS = ["taxonomy", "tag", "unit", "frame", "cik", "entity_name", "loc", "accn", "period_start", "period_end", "val"]
 
 
 DDL = """
@@ -191,7 +195,10 @@ def load(db: str, first_year: int, last_year: int, refresh: bool = False, concep
                 rows = parse_frame(payload, c, fr) if payload else []
                 con.execute("delete from bronze.sec_xbrl_frame where taxonomy=? and tag=? and unit=? and frame=?", [c.taxonomy, c.tag, c.unit, fr])
                 if rows:
-                    con.executemany("insert into bronze.sec_xbrl_frame (taxonomy, tag, unit, frame, cik, entity_name, loc, accn, period_start, period_end, val) values (?,?,?,?,?,?,?,?,?,?,?)", rows)
+                    df = pd.DataFrame(rows, columns=COLS)  # one bulk insert; executemany is row by row in DuckDB
+                    con.register("frame_rows", df)
+                    con.execute(f"insert into bronze.sec_xbrl_frame ({', '.join(COLS)}) select {', '.join(COLS)} from frame_rows")
+                    con.unregister("frame_rows")
                 con.execute("insert or replace into bronze.sec_xbrl_frame_request (taxonomy, tag, unit, frame, http_status, n_rows) values (?,?,?,?,?,?)", [c.taxonomy, c.tag, c.unit, fr, status, len(rows)])
                 stats["requests"] += 1; stats["rows"] += len(rows); stats["missing"] += status == 404
     con.close()
